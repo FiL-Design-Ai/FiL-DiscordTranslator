@@ -1,7 +1,7 @@
 /**
  * @name FiLTranslator
  * @author FiL
- * @version 1.1.0
+ * @version 1.1.2
  * @description Free translator with manual and automatic translation of Discord messages. (RU: Бесплатный переводчик с ручным и автоматическим переводом сообщений в Discord.)
  * @source https://github.com/FiL-Design-Ai/FiL-DiscordTranslator
  * @updateUrl https://raw.githubusercontent.com/FiL-Design-Ai/FiL-DiscordTranslator/main/FiLTranslator.plugin.js
@@ -226,6 +226,7 @@ module.exports = (_ => {
 				translator_engine:					"Translator"
 			}
 		};
+		const choiceValue = choice => choice?.value ?? choice;
 		const interfaceLanguageOptions = [{value: "ru", label: "RU"}, {value: "en", label: "EN"}];
 		const languageNames = {
 			ru: new Intl.DisplayNames("ru", {type: "language", fallback: "none"}),
@@ -261,6 +262,7 @@ module.exports = (_ => {
 							onOpen: instance => {modalInstance = instance;},
 							onClose: _ => {
 								this.props.isActive = false;
+								_this.onSettingsClosed();
 								BDFDB.ReactUtils.forceUpdate(this);
 							},
 							children: BDFDB.ReactUtils.createElement(TranslateSettingsComponent, {
@@ -417,7 +419,7 @@ module.exports = (_ => {
 										]
 									}) : null,
 									onChange: value => {
-										_this.saveLanguageChoice(value, direction, place, this.props.channelId);
+										_this.saveLanguageChoice(choiceValue(value), direction, place, this.props.channelId);
 										BDFDB.ReactUtils.forceUpdate(this);
 									}
 								})
@@ -435,7 +437,7 @@ module.exports = (_ => {
 						title: _this.labels.popout_autoTranslationTarget,
 						className: BDFDB.disCN.marginbottom8,
 						children: BDFDB.ReactUtils.createElement(BDFDB.LibraryComponents.Select, {
-							value: _this.settings.autoTranslate.targetLang,
+							value: choiceValue(_this.settings.autoTranslate.targetLang),
 							options: (() => {
 								const opts = Object.keys(languages).filter(k => !languages[k].auto && !languages[k].special).map(k => ({value: k, label: _this.getLanguageName(languages[k])})).sort((a, b) => a.label.localeCompare(b.label, _this.getInterfaceLanguage()));
 								const dc = BDFDB.LanguageUtils.getLanguage().id;
@@ -445,8 +447,9 @@ module.exports = (_ => {
 								return opts;
 							})(),
 							onChange: value => {
-								_this.settings.autoTranslate.targetLang = value;
+								_this.settings.autoTranslate.targetLang = choiceValue(value);
 								BDFDB.DataUtils.save(_this.settings.autoTranslate, _this, "autoTranslate");
+								_this.SettingsUpdated = true;
 								BDFDB.ReactUtils.forceUpdate(this);
 							}
 						})
@@ -457,7 +460,8 @@ module.exports = (_ => {
 						keys: ["general", key],
 						label: _this.labels[`general_${key}`] || _this.defaults.general[key].description,
 						tag: BDFDB.LibraryComponents.FormTitle.Tags.H5,
-						value: _this.settings.general[key]
+						value: _this.settings.general[key],
+						onChange: key === "autoTranslateIncoming" ? () => BDFDB.ReactUtils.forceUpdate(this) : undefined
 					})),
 					BDFDB.ReactUtils.createElement(BDFDB.LibraryComponents.SettingsItem, {
 						type: "Switch",
@@ -619,11 +623,13 @@ module.exports = (_ => {
 		var autoTranslatedIds = new Set();
 		// очередь авто-перевода: без неё открытие канала выстреливает по запросу
 		// на каждое сообщение сразу — движок отдаёт 429 и всё висит до таймаута
-		var autoQueue = [], autoActive = 0, autoPumping = false, autoRerenderTimeout = null;
+		var autoQueue = [], autoPumping = false, autoRerenderTimeout = null;
+		const autoRequests = new Set();
 		var autoCache = new Map();
+		var autoSelectedChannelId;
 		var engineHealth = {};
 		const AUTO_MAX_CONCURRENT = 3, AUTO_MAX_QUEUE = 60, AUTO_CACHE_MAX = 500, AUTO_RERENDER_DELAY = 300;
-		const AUTO_BATCH_SIZE = 8, AUTO_BATCH_CHARS = 1800, AUTO_BATCH_TIMEOUT = 12000;
+		const AUTO_BATCH_SIZE = 8, AUTO_BATCH_CHARS = 1800, AUTO_REQUEST_TIMEOUT = 8000;
 		const ENGINE_FAIL_LIMIT = 3, ENGINE_COOLDOWN = 60000;
 		
 		const defaultLanguages = {
@@ -761,7 +767,12 @@ module.exports = (_ => {
 				this.forceUpdateAll();
 			}
 
-			getSettingsPanel (collapseStates = {}) {
+			getSettingsPanel () {
+				// BetterDiscord embeds the returned React panel in its settings page.
+				return this.getSettingsPanelComponents();
+			}
+
+			getSettingsPanelComponents (collapseStates = {}) {
 				let settingsPanel;
 				return settingsPanel = BDFDB.PluginUtils.createSettingsPanel(this, {
 					collapseStates: collapseStates,
@@ -782,7 +793,8 @@ module.exports = (_ => {
 							plugin: this,
 							keys: ["general", key],
 							label: this.labels[`general_${key}`] || this.defaults.general[key].description,
-							value: this.settings.general[key]
+							value: this.settings.general[key],
+							onChange: key === "autoTranslateIncoming" ? () => BDFDB.PluginUtils.refreshSettingsPanel(this, settingsPanel) : undefined
 						}));
 						
 						settingsItems.push(BDFDB.ReactUtils.createElement(BDFDB.LibraryComponents.FormDivider, {
@@ -802,7 +814,7 @@ module.exports = (_ => {
 								options: (key == "backup" ? ["----"] : []).concat(Object.keys(translationEngines)).filter(key == "backup" ? (n => n != this.settings.engines.translator) : (n => n)).map(engineKey => ({value: engineKey, label: translationEngines[engineKey] ? translationEngines[engineKey].name : "----"})),
 								maxVisibleItems: 3,
 								onChange: value => {
-									this.settings.engines[key] = value;
+									this.settings.engines[key] = choiceValue(value);
 									BDFDB.DataUtils.save(this.settings.engines, this, "engines");
 									this.setLanguages();
 									this.SettingsUpdated = true;
@@ -833,10 +845,10 @@ module.exports = (_ => {
 								title: this.labels.autoTranslate_targetLang,
 								className: BDFDB.disCN.marginbottom8,
 								children: BDFDB.ReactUtils.createElement(BDFDB.LibraryComponents.Select, {
-									value: this.settings.autoTranslate.targetLang,
+									value: choiceValue(this.settings.autoTranslate.targetLang),
 									options: langOptions,
 									onChange: value => {
-										this.settings.autoTranslate.targetLang = value;
+										this.settings.autoTranslate.targetLang = choiceValue(value);
 										BDFDB.DataUtils.save(this.settings.autoTranslate, this, "autoTranslate");
 										this.SettingsUpdated = true;
 									}
@@ -928,7 +940,7 @@ module.exports = (_ => {
 												shrink: 0,
 												basis: "60%",
 												children: BDFDB.ReactUtils.createElement(BDFDB.LibraryComponents.Select, {
-													value: entry.language,
+													value: choiceValue(entry.language),
 													options: Object.keys(languages)
 														.filter(key => !languages[key].auto && !languages[key].special)
 														.map(key => ({
@@ -937,7 +949,7 @@ module.exports = (_ => {
 														}))
 														.sort((a, b) => a.label.localeCompare(b.label, this.getInterfaceLanguage())),
 													onChange: value => {
-														this.settings.prefixes.translationPrefixData[index].language = value;
+														this.settings.prefixes.translationPrefixData[index].language = choiceValue(value);
 														BDFDB.DataUtils.save(this.settings.prefixes.translationPrefixData, this, "prefixes", "translationPrefixData");
 														this.SettingsUpdated = true;
 													}
@@ -1016,6 +1028,7 @@ module.exports = (_ => {
 				
 				autoTranslatedIds = new Set();
 				autoQueue = [];
+				for (const controller of autoRequests) controller.abort();
 				autoCache.clear();
 				engineHealth = {};
 				BDFDB.TimeUtils.clear(autoRerenderTimeout);
@@ -1158,7 +1171,7 @@ module.exports = (_ => {
 						const prefixMap = {};
 						const prefixData = this.settings.prefixes && this.settings.prefixes.translationPrefixData || [];
 						for (const entry of prefixData) {
-							prefixMap[entry.prefix] = entry.language;
+							prefixMap[entry.prefix] = choiceValue(entry.language);
 						}
 						
 						let foundPrefix = null;
@@ -1224,6 +1237,15 @@ module.exports = (_ => {
 				e.instance.props.channelStream = [].concat(e.instance.props.channelStream);
 				const channel = e.instance.props.channel;
 				const autoTranslate = this.settings.general.autoTranslateIncoming && channel;
+				if (autoTranslate) {
+					const selected = BDFDB.LibraryStores.SelectedChannelStore.getChannelId() || channel.id;
+					if (selected !== autoSelectedChannelId) {
+						for (const job of autoQueue) autoTranslatedIds.delete(job.message.id);
+						autoQueue = [];
+						autoSelectedChannelId = selected;
+						for (const controller of autoRequests) controller.abort();
+					}
+				}
 				for (let i in e.instance.props.channelStream) {
 					let message = e.instance.props.channelStream[i].content;
 					if (message) {
@@ -1242,6 +1264,10 @@ module.exports = (_ => {
 						}
 					}
 				}
+				if (autoTranslate) {
+					this.trimAutoQueue();
+					this.pumpAutoQueue();
+				}
 			}
 
 			autoTranslateMessage (message, channel) {
@@ -1249,29 +1275,33 @@ module.exports = (_ => {
 				const myId = BDFDB.LibraryStores.UserStore.getCurrentUser()?.id;
 				if (message.author?.id === myId || message.author?.bot) return;
 				const at = this.settings.autoTranslate;
-				const channelObj = channel && BDFDB.LibraryStores.ChannelStore.getChannel(channel.id || channel);
-				if (channelObj && channelObj.isPrivate && channelObj.isPrivate() && !at.translateDMs) return;
+				const target = choiceValue(at.targetLang);
+				const channelObj = BDFDB.LibraryStores.ChannelStore.getChannel(channel.id || channel) || channel;
+				if (!at.translateDMs && !channelObj.guild_id) return;
 				const raw = message.content;
 				const stripped = raw.replace(NOISE_RE, "").trim();
 				if (!raw || raw.length < 2 || stripped.length < 2 || junk(stripped)) return;
 				let targetLangCode;
-				if (at.targetLang === "_system") targetLangCode = navigator.language.split("-")[0];
-				else if (at.targetLang === "_discord" || !at.targetLang) targetLangCode = this.getDiscordLanguageId();
-				else targetLangCode = at.targetLang;
+				if (target === "_system") targetLangCode = navigator.language.split("-")[0];
+				else if (target === "_discord" || !target) targetLangCode = this.getDiscordLanguageId();
+				else targetLangCode = target;
 				if (!targetLangCode || targetLangCode === "auto") return;
 				autoTranslatedIds.add(message.id);
 				if (at.skipSameScript !== false && sameScriptAsTarget(stripped, targetLangCode)) return;
 				this.pruneCaches();
 				autoQueue.push({message, raw, targetLangCode, at});
-				// хвост очереди — самые свежие сообщения, они и видны на экране
-				if (autoQueue.length > AUTO_MAX_QUEUE) autoQueue.splice(0, autoQueue.length - AUTO_MAX_QUEUE);
-				this.pumpAutoQueue();
+			}
+
+			trimAutoQueue () {
+				const overflow = autoQueue.length - AUTO_MAX_QUEUE;
+				if (overflow <= 0) return;
+				for (const job of autoQueue.splice(0, overflow)) autoTranslatedIds.delete(job.message.id);
 			}
 
 			pumpAutoQueue () {
 				if (autoPumping) return;
 				autoPumping = true;
-				while (autoActive < AUTO_MAX_CONCURRENT && autoQueue.length) {
+				while (autoRequests.size < AUTO_MAX_CONCURRENT && autoQueue.length) {
 					const job = autoQueue.pop();
 					if (this.takeAutoCache(job)) continue;
 					const batch = [job];
@@ -1288,9 +1318,10 @@ module.exports = (_ => {
 							batch.push(next);
 						}
 					}
-					autoActive++;
-					if (batch.length > 1) this.runAutoBatch(batch);
-					else this.runAutoTranslation(job);
+					const controller = new AbortController();
+					autoRequests.add(controller);
+					if (batch.length > 1) this.runAutoBatch(batch, controller);
+					else this.runAutoTranslation(job, controller);
 				}
 				autoPumping = false;
 			}
@@ -1328,7 +1359,7 @@ module.exports = (_ => {
 				return primary;
 			}
 
-			runAutoBatch (jobs) {
+			runAutoBatch (jobs, controller) {
 				const engineKey = this.pickAutoEngine(), engine = translationEngines[engineKey];
 				const target = jobs[0].targetLangCode;
 				const output = Object.assign({}, languages[target] || {id: target, name: target});
@@ -1338,67 +1369,70 @@ module.exports = (_ => {
 				});
 				const usable = prepared.filter(p => p.translate);
 				const batchFunc = engine && engine.batchFuncName && this[engine.batchFuncName];
-				const release = _ => {
-					autoActive = Math.max(0, autoActive - 1);
+				const release = (retry = []) => {
+					autoRequests.delete(controller);
+					for (const {job} of retry) {
+						job.noBatch = true;
+						autoQueue.unshift(job);
+					}
+					this.trimAutoQueue();
 					this.pumpAutoQueue();
 				};
-				// пачка не удалась — возвращаем сообщения в очередь по одному,
-				// чтобы отработала обычная схема с основным и резервным движком
-				const fallback = _ => {
-					for (const p of usable) {
-						p.job.noBatch = true;
-						autoQueue.push(p.job);
-					}
-					release();
-				};
 				if (!usable.length) return release();
-				// движок мог смениться предохранителем между сборкой пачки и отправкой
-				if (typeof batchFunc != "function") return fallback();
+				if (typeof batchFunc != "function") return release(usable);
+
 				let settled = false;
-				const guard = BDFDB.TimeUtils.timeout(_ => {
-					if (settled) return;
-					settled = true;
-					this.noteEngineResult(engineKey, false);
-					fallback();
-				}, AUTO_BATCH_TIMEOUT);
-				batchFunc.call(this, usable.map(p => p.text), output, results => {
+				const finishBatch = results => {
 					if (settled) return;
 					settled = true;
 					BDFDB.TimeUtils.clear(guard);
-					if (!results || results.length != usable.length) {
+					if (!results || results.length !== usable.length) {
 						this.noteEngineResult(engineKey, false);
-						return fallback();
+						return release(usable);
 					}
-					this.noteEngineResult(engineKey, true);
+					const retry = [];
 					usable.forEach((p, i) => {
 						const result = results[i];
-						if (!result || !result.text) return;
+						if (!result?.text?.trim()) {
+							retry.push(p);
+							return;
+						}
 						const translation = this.addExceptions(result.text, p.excepts);
-						const input = result.src && languages[result.src]
-							? Object.assign({}, languages[result.src])
-							: Object.assign({}, languages.auto || {id: "auto", name: "auto"});
+						const input = Object.assign({}, languages[result.src] || languages.auto);
 						this.putAutoCache(p.job, translation, input, output);
 						this.applyAutoTranslation(p.job, translation, input, output);
 					});
-					release();
-				});
-			}
-
-			runAutoTranslation (job) {
-				const done = (translation, input, output) => {
-					autoActive = Math.max(0, autoActive - 1);
-					this.applyAutoTranslation(job, translation, input, output);
-					this.pumpAutoQueue();
+					this.noteEngineResult(engineKey, retry.length < usable.length);
+					release(retry);
 				};
-				this.translateText(job.raw, messageTypes.RECEIVED, (translation, input, output) => {
-					if (!translation) console.warn("[FiLTranslator] авто-перевод не вернул результат", {text: job.raw.slice(0, 80), target: job.targetLangCode, engine: this.settings.engines.translator});
-					else this.putAutoCache(job, translation, input, output);
-					done(translation, input, output);
-				}, job.targetLangCode, true);
+				const guard = BDFDB.TimeUtils.timeout(() => {
+					finishBatch(null);
+					controller.abort();
+				}, AUTO_REQUEST_TIMEOUT);
+				controller.signal.addEventListener("abort", () => {
+					if (settled) return;
+					settled = true;
+					BDFDB.TimeUtils.clear(guard);
+					for (const job of jobs) autoTranslatedIds.delete(job.message.id);
+					release();
+				}, {once: true});
+				batchFunc.call(this, usable.map(p => p.text), output, finishBatch, controller.signal);
 			}
 
-			// «предохранитель»: после серии отказов движка (обычно 429) фоновый перевод
-			// минуту идёт сразу на резервный, а не платит таймаут дважды на каждом сообщении
+			runAutoTranslation (job, controller) {
+				this.translateText(job.raw, messageTypes.RECEIVED, (translation, input, output) => {
+					autoRequests.delete(controller);
+					if (controller.signal.aborted) autoTranslatedIds.delete(job.message.id);
+					else if (translation) {
+						this.putAutoCache(job, translation, input, output);
+						this.applyAutoTranslation(job, translation, input, output);
+					}
+					this.pumpAutoQueue();
+				}, job.targetLangCode, true, controller.signal);
+			}
+
+			// После нескольких отказов фоновые запросы временно идут на резервный движок.
+
 			engineDown (key) {
 				const health = engineHealth[key];
 				return !!(health && health.until > Date.now());
@@ -1420,7 +1454,7 @@ module.exports = (_ => {
 			applyAutoTranslation (job, translation, input, output) {
 				const {message, raw, at} = job;
 				if (!translation || translation === raw) return;
-				const src = input && input.id;
+				const src = input?.displayLanguageId || input?.id;
 				if (src && at.skipLangs && at.skipLangs.length) {
 					if (at.invertSkip ? !at.skipLangs.includes(src) : at.skipLangs.includes(src)) return;
 				}
@@ -1432,23 +1466,12 @@ module.exports = (_ => {
 				this.scheduleAutoRerender();
 			}
 
-			// один общий перерисов на пачку переводов: раньше каждый ответ движка дёргал
-			// forceUpdate всего слоя, а тот заново гонял processMessages по всему стриму
+			// Refresh the message list once per batch so Discord renders the translated content.
 			scheduleAutoRerender () {
 				if (autoRerenderTimeout) return;
 				autoRerenderTimeout = BDFDB.TimeUtils.timeout(() => {
 					autoRerenderTimeout = null;
-					const scroller = document.querySelector(BDFDB.dotCN.messagesscroller);
-					const wasAtBottom = scroller && (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 50);
-					const layer = BDFDB.ReactUtils.findOwner(document.querySelector(BDFDB.dotCN.chatcontent), {name: "LayerProvider", unlimited: true, up: true});
-					if (layer) {
-						BDFDB.ReactUtils.forceUpdate(layer);
-						if (wasAtBottom) requestAnimationFrame(() => {
-							const s = document.querySelector(BDFDB.dotCN.messagesscroller);
-							if (s) s.scrollTop = s.scrollHeight;
-						});
-					}
-					else BDFDB.MessageUtils.rerenderAll(true);
+					BDFDB.MessageUtils.rerenderAll(true);
 				}, AUTO_RERENDER_DELAY);
 			}
 
@@ -1563,6 +1586,9 @@ module.exports = (_ => {
 			}
 
 			setLanguages () {
+				for (const key of ["translator", "backup"]) {
+					this.settings.engines[key] = choiceValue(this.settings.engines[key]);
+				}
 				if (this.settings.engines.translator == this.settings.engines.backup) {
 					this.settings.engines.backup = Object.keys(translationEngines).filter(n => n != this.settings.engines.translator)[0];
 					BDFDB.DataUtils.save(this.settings.engines, this, "engines");
@@ -1624,6 +1650,7 @@ module.exports = (_ => {
 				else choice = this.settings.choices[place] && this.settings.choices[place][direction];
 				// "$discord" — язык интерфейса Discord; осмысленен только для вывода,
 				// для ввода это автоопределение
+				choice = choiceValue(choice);
 				if (choice == "$discord") choice = direction == languageTypes.OUTPUT ? this.getDiscordLanguageId() : "auto";
 				choice = languages[choice] ? choice : (direction == languageTypes.INPUT && languages.auto ? "auto" : Object.keys(languages)[0]);
 				// для вывода "auto" бессмысленен — падаем на язык интерфейса, а не жёстко на английский
@@ -1709,24 +1736,26 @@ module.exports = (_ => {
 								this.pruneCaches();
 								BDFDB.MessageUtils.rerenderAll(true);
 							}
-							callback(true);
+							callback(!!translation);
 						});
 					}
 				});
 			}
 
-			translateText (text, place, callback, forcedOutputLanguage = null, background = false) {
-				let toast = null, toastInterval, finished = false, counted = false, finishTranslation = translation => {
+			translateText (text, place, callback, forcedOutputLanguage = null, background = false, cancelSignal = null) {
+				let toast = null, finished = false, counted = false, finishTranslation = (translation, resultInput = input, timedOut = false) => {
 					if (finished) return;
 					finished = true;
-					BDFDB.TimeUtils.clear(toastInterval);
 					if (counted) {
 						activeTranslations = Math.max(0, activeTranslations - 1);
 						isTranslating = activeTranslations > 0;
 					}
 					if (toast) toast.close();
+					if (timedOut && !background) BDFDB.NotificationUtils.toast(this.labels.toast_translating_failed, {
+						type: "danger", position: "center"
+					});
 					if (translation) translation = this.addExceptions(translation, excepts);
-					callback(translation == text ? "" : translation, input, output);
+					callback(translation == text ? "" : translation, resultInput, output);
 				};
 				let [newText, excepts, translate] = this.removeExceptions(text.trim(), place);
 				let channelId = BDFDB.LibraryStores.SelectedChannelStore.getChannelId();
@@ -1761,51 +1790,50 @@ module.exports = (_ => {
 						finishTranslation(newText);
 					}
 					else {
-						const startTranslating = engine => {
+						const primaryKey = this.settings.engines.translator, backupKey = this.settings.engines.backup;
+						const canUse = key => this.validTranslator(key, input, output, specialCase);
+						const runEngine = (key, next) => {
+							const engine = translationEngines[key];
 							if (!background) {
 								if (!counted) {
 									counted = true;
 									activeTranslations++;
 								}
 								isTranslating = true;
+								if (toast) toast.close();
+								toast = BDFDB.NotificationUtils.toast(`${this.labels.toast_translating} (${engine.name}) - ${this.labels.toast_wait}`, {timeout: 0, ellipsis: true, position: "center"});
 							}
-							if (toast) toast.close();
-							BDFDB.TimeUtils.clear(toastInterval);
 
-							if (!background) toast = BDFDB.NotificationUtils.toast(`${this.labels.toast_translating} (${translationEngines[engine].name}) - ${this.labels.toast_wait}`, {
-								timeout: 0,
-								ellipsis: true,
-								position: "center",
-								onClose: _ => BDFDB.TimeUtils.clear(toastInterval)
-							});
-							toastInterval = BDFDB.TimeUtils.interval((_, count) => {
-								// фоновый перевод не ждёт 20 с: зависший запрос держит слот очереди
-								if (count < (background ? 16 : 40)) return;
-								this.noteEngineResult(engine, false);
-								// снимаем таймер сами: если движок ответит после таймаута и уйдёт
-								// на резервный, finishTranslation уже no-op и интервал не гасит
-								BDFDB.TimeUtils.clear(toastInterval);
-								finishTranslation("");
-								if (!background) BDFDB.NotificationUtils.toast(`${this.labels.toast_translating_failed} (${translationEngines[engine].name}) - ${this.labels.toast_translating_tryanother}`, {
-									type: "danger",
-									position: "center"
-								});
-							}, 500);
-						};
-						const primaryKey = this.settings.engines.translator, backupKey = this.settings.engines.backup;
-						const canUse = key => this.validTranslator(key, input, output, specialCase);
-						const runEngine = (key, next) => {
-							startTranslating(key);
-							this[translationEngines[key].funcName].apply(this, [{input, output, text: newText, specialCase, background, engine: translationEngines[key]}, translation => {
+							const controller = new AbortController();
+							const attemptInput = {...input};
+							let settled = false;
+							const finishAttempt = (translation, timedOut = false) => {
+								if (settled) return;
+								settled = true;
+								BDFDB.TimeUtils.clear(guard);
+								cancelSignal?.removeEventListener("abort", cancelAttempt);
 								this.noteEngineResult(key, !!translation);
-								next(translation);
-							}]);
+								next(translation, attemptInput, timedOut);
+							};
+							const cancelAttempt = () => {
+								settled = true;
+								BDFDB.TimeUtils.clear(guard);
+								controller.abort();
+								finishTranslation("");
+							};
+							const guard = BDFDB.TimeUtils.timeout(() => {
+								controller.abort();
+								finishAttempt("", true);
+							}, background ? AUTO_REQUEST_TIMEOUT : 20000);
+							cancelSignal?.addEventListener("abort", cancelAttempt, {once: true});
+							this[engine.funcName]({input: attemptInput, output, text: newText, specialCase, background, engine, signal: controller.signal}, finishAttempt);
 						};
+
 						// ручной перевод всегда идёт выбранным движком, предохранитель — только для фонового
 						const skipPrimary = background && this.engineDown(primaryKey) && canUse(backupKey);
-						if (canUse(primaryKey) && !skipPrimary) runEngine(primaryKey, translation => {
+						if (canUse(primaryKey) && !skipPrimary) runEngine(primaryKey, (translation, resultInput, timedOut) => {
 							if (!translation && canUse(backupKey)) runEngine(backupKey, finishTranslation);
-							else finishTranslation(translation);
+							else finishTranslation(translation, resultInput, timedOut);
 						});
 						else if (canUse(backupKey)) runEngine(backupKey, finishTranslation);
 						else finishTranslation();
@@ -1820,6 +1848,7 @@ module.exports = (_ => {
 			
 			googleApiTranslate (data, callback) {
 				BDFDB.LibraryRequires.request("https://translate.googleapis.com/translate_a/single", {
+					signal: data.signal,
 					form: {
 						"client": "gtx",
 						"dt": "t",
@@ -1827,9 +1856,10 @@ module.exports = (_ => {
 						"source": "input",
 						"sl": data.input.id,
 						"tl": data.output.id,
-						"q": data.text
+						"q": encodeURIComponent(data.text)
 					}
 				}, (error, response, body) => {
+					if (data.signal?.aborted) return;
 					if (!error && body && response.statusCode == 200) {
 						try {
 							body = JSON.parse(body);
@@ -1882,8 +1912,9 @@ module.exports = (_ => {
 			}
 
 			// один запрос на пачку сообщений вместо запроса на каждое
-			googlePaTranslateBatch (texts, output, callback) {
+			googlePaTranslateBatch (texts, output, callback, signal) {
 				BDFDB.LibraryRequires.request("https://translate-pa.googleapis.com/v1/translateHtml", {
+					signal,
 					method: "post",
 					headers: {
 						"Content-Type": "application/json+protobuf",
@@ -1905,11 +1936,12 @@ module.exports = (_ => {
 				});
 			}
 
-			googleGtxTranslateBatch (texts, output, callback) {
+			googleGtxTranslateBatch (texts, output, callback, signal) {
 				const query = new URLSearchParams({client: "gtx", dt: "t", sl: "auto", tl: output.id, ie: "UTF-8", oe: "UTF-8"});
 				const form = new URLSearchParams();
 				for (const text of texts) form.append("q", text);
 				BDFDB.LibraryRequires.request(`https://translate.googleapis.com/translate_a/t?${query}`, {
+					signal,
 					method: "post",
 					headers: {"Content-Type": "application/x-www-form-urlencoded"},
 					body: form.toString()
@@ -1929,6 +1961,7 @@ module.exports = (_ => {
 			googlePaTranslate (data, callback) {
 				const html = this.markdownToHtml(data.text);
 				BDFDB.LibraryRequires.request("https://translate-pa.googleapis.com/v1/translateHtml", {
+					signal: data.signal,
 					method: "post",
 					headers: {
 						"Content-Type": "application/json+protobuf",
@@ -1936,6 +1969,7 @@ module.exports = (_ => {
 					},
 					body: JSON.stringify([[html, "auto", data.output.id], "te_lib"])
 				}, (error, response, body) => {
+					if (data.signal?.aborted) return;
 					if (!error && body && response.statusCode == 200) {
 						try {
 							body = JSON.parse(body);
@@ -1974,10 +2008,12 @@ module.exports = (_ => {
 				const form = new URLSearchParams();
 				form.append("q", data.text);
 				BDFDB.LibraryRequires.request(`https://translate.googleapis.com/translate_a/t?${query}`, {
+					signal: data.signal,
 					method: "post",
 					headers: { "Content-Type": "application/x-www-form-urlencoded" },
-					form: { q: data.text }
+					body: form.toString()
 				}, (error, response, body) => {
+					if (data.signal?.aborted) return;
 					if (!error && body && response.statusCode == 200) {
 						try {
 							const data_ = JSON.parse(body);
@@ -2006,6 +2042,7 @@ module.exports = (_ => {
 			libreTranslate (data, callback) {
 				const endpoint = authKeys.libretranslate && authKeys.libretranslate.endpoint || "https://translate.argosopentech.com";
 				BDFDB.LibraryRequires.request(endpoint + "/translate", {
+					signal: data.signal,
 					method: "post",
 					headers: {
 						"Content-Type": "application/json"
@@ -2017,6 +2054,7 @@ module.exports = (_ => {
 						format: "text"
 					})
 				}, (error, response, body) => {
+					if (data.signal?.aborted) return;
 					if (!error && body && response.statusCode == 200) {
 						try {
 							body = JSON.parse(body);
@@ -2036,7 +2074,8 @@ module.exports = (_ => {
 
 			simplyTranslate (data, callback) {
 				const text = data.text.replace(/"/g, '\\"');
-				BDFDB.LibraryRequires.request("https://simplytranslate.org/api/translate?engine=google&from=auto&to=" + data.output.id + "&text=" + encodeURIComponent(text), {}, (error, response, body) => {
+				BDFDB.LibraryRequires.request("https://simplytranslate.org/api/translate?engine=google&from=auto&to=" + data.output.id + "&text=" + encodeURIComponent(text), {signal: data.signal}, (error, response, body) => {
+					if (data.signal?.aborted) return;
 					if (!error && body && response.statusCode == 200) {
 						try {
 							body = JSON.parse(body);
@@ -2265,7 +2304,7 @@ module.exports = (_ => {
 						value: this.getInterfaceLanguage(),
 						options: interfaceLanguageOptions.map(option => ({...option})),
 						onChange: choice => {
-							const value = choice?.value ?? choice;
+							const value = choiceValue(choice);
 							if ((value !== "ru" && value !== "en") || value === this.getInterfaceLanguage()) return;
 							BDFDB.DataUtils.save(value, this, "general", "interfaceLanguage");
 							this.settings.general.interfaceLanguage = value;

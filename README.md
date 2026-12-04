@@ -38,6 +38,12 @@ Full list: [CHANGES.md](CHANGES.md).
 Not available in the BetterDiscord store — forks of existing plugins are not accepted there,
 so install it manually from this repository.
 
+## Automatic translation
+
+In FiLTranslator settings, turn on automatic translation of incoming messages and choose a target language. Direct messages have their own switch and are excluded by default.
+
+The plugin sends text it translates to the selected translation provider.
+
 ## License
 
 GPL-2.0-or-later. Original work © Mirco Wittrien (DevilBro); modifications © 2026 FiL.
